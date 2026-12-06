@@ -54,3 +54,11 @@ It opens at http://localhost:8501.
 4. Deploy. You get a public `https://<name>.streamlit.app` link.
 
 **Set `APP_PASSWORD`.** Without it, anyone who finds the link can chat on your API key, and you pay for every message.
+
+## Web app on Vercel
+
+`index.html` (chat page) and `api/chat.py` (serverless function running the same agent loop and tools) deploy to Vercel. Streamlit does not run on Vercel, so this is a separate front end; the files above still work as before.
+
+- Pushes to `main` deploy automatically.
+- Set these in the Vercel project's Environment Variables: `ANTHROPIC_API_KEY` (required), `APP_PASSWORD` (recommended), and optionally `AGENT_MODEL` and `AGENT_EFFORT`.
+- `api/requirements.txt` holds the function's packages (just `anthropic`), so Streamlit isn't installed on Vercel.
