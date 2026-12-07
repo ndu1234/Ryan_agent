@@ -4,7 +4,11 @@ Web chat UI for Ryan's agent.
 Run locally:   .venv/bin/streamlit run app.py
 """
 
+import base64
+import io
 import os
+import re
+import zipfile
 
 import anthropic
 import streamlit as st
@@ -46,28 +50,96 @@ def get_client() -> anthropic.Anthropic:
     return anthropic.Anthropic()
 
 
-# messages = full API history (includes tool calls); chat = what we display
+# ---------- Turning uploaded files into something Claude can read ----------
+IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+               "gif": "image/gif", "webp": "image/webp"}
+TEXT_TYPES = ["txt", "md", "csv", "json", "py", "html", "xml", "tsv", "log", "js", "css"]
+ALLOWED_TYPES = list(IMAGE_TYPES) + ["pdf", "docx"] + TEXT_TYPES
+MAX_FILE_MB = 20
+
+
+def docx_to_text(data: bytes) -> str:
+    """Pull the paragraphs out of a Word file using only the standard library."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+    paragraphs = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
+    lines = ["".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", p)) for p in paragraphs]
+    return "\n".join(lines).strip()
+
+
+def file_to_block(f) -> dict:
+    """Convert one uploaded file into an API content block."""
+    data = f.getvalue()
+    if len(data) > MAX_FILE_MB * 1024 * 1024:
+        raise ValueError(f"{f.name} is larger than {MAX_FILE_MB} MB.")
+    ext = f.name.rsplit(".", 1)[-1].lower()
+
+    if ext in IMAGE_TYPES:
+        return {"type": "image", "source": {
+            "type": "base64", "media_type": IMAGE_TYPES[ext],
+            "data": base64.standard_b64encode(data).decode()}}
+    if ext == "pdf":
+        return {"type": "document", "title": f.name, "source": {
+            "type": "base64", "media_type": "application/pdf",
+            "data": base64.standard_b64encode(data).decode()}}
+    if ext == "docx":
+        text = docx_to_text(data)
+    else:
+        text = data.decode("utf-8", "replace")
+    return {"type": "document", "title": f.name,
+            "source": {"type": "text", "media_type": "text/plain", "data": text or "(empty file)"}}
+
+
+# messages = full API history (includes files and tool calls); chat = what we display
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("chat", [])
 
 with st.sidebar:
     st.caption(f"Model: {MODEL}")
+    st.caption("Attach files with the 📎 in the message box: PDF, Word (.docx), images, or text files.")
+    st.caption("Paste a link (e.g. a public LinkedIn profile or post) and the agent can read it.")
     if st.button("New chat"):
         st.session_state.messages = []
         st.session_state.chat = []
         st.rerun()
 
-for role, text in st.session_state.chat:
+for role, text, files in st.session_state.chat:
     with st.chat_message(role):
+        if files:
+            st.caption("📎 " + ", ".join(files))
         st.markdown(text)
 
-if prompt := st.chat_input("Message Ryan's agent..."):
+submission = st.chat_input(
+    "Message Ryan's agent, paste a link, or attach files...",
+    accept_file="multiple",
+    file_type=ALLOWED_TYPES,
+)
+
+if submission:
+    prompt = (submission.text or "").strip()
+    uploads = list(submission.files or [])
+    names = [f.name for f in uploads]
+
+    try:
+        blocks = [file_to_block(f) for f in uploads]
+    except Exception as e:  # unreadable or too-large file
+        st.error(f"Couldn't read that file: {e}")
+        st.stop()
+
+    if not prompt:
+        prompt = "Please look at the attached file(s)." if uploads else ""
+    if not prompt:
+        st.stop()
+
     with st.chat_message("user"):
+        if names:
+            st.caption("📎 " + ", ".join(names))
         st.markdown(prompt)
 
     messages = st.session_state.messages
     start = len(messages)
-    messages.append({"role": "user", "content": prompt})
+    content = blocks + [{"type": "text", "text": prompt}] if blocks else prompt
+    messages.append({"role": "user", "content": content})
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
@@ -85,8 +157,8 @@ if prompt := st.chat_input("Message Ryan's agent..."):
         st.markdown(reply)
 
     if ok:
-        st.session_state.chat.append(("user", prompt))
-        st.session_state.chat.append(("assistant", reply))
+        st.session_state.chat.append(("user", prompt, names))
+        st.session_state.chat.append(("assistant", reply, []))
     else:
         # Roll back to before this turn so the history stays valid.
         del messages[start:]
