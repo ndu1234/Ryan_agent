@@ -31,6 +31,26 @@ SYSTEM_PROMPT = (
     "and fetch_url to read a link the user shares. "
     "Give good suggestions and ideas to help Ryan succeed in his work."
 )
+ESSAY_PROMPT = (
+    "You are a skilled writing partner helping Ryan with essays. Write polished, original prose "
+    "that follows the brief exactly: essay type, length, tone, level and citation style.\n"
+    "Output format, strictly:\n"
+    "- First line: the essay title as a Markdown H1, like '# Title'.\n"
+    "- Then the essay body in Markdown. Use '## ' section headings only when the essay type "
+    "normally has them (research papers, reports); otherwise use plain paragraphs.\n"
+    "- No preamble, no notes to Ryan, no word count line.\n"
+    "- If a citation style is requested, cite sources in that style and end with a "
+    "'## Works Cited' (MLA) or '## References' (APA, Chicago) section. Only cite sources that "
+    "really exist: prefer sources Ryan provided, then well-known published works. Never invent "
+    "quotes, page numbers, URLs or authors. If you are unsure of a detail, cite less specifically.\n"
+    "- Hit the target length within about 10 percent.\n"
+    "You can use fetch_url to read links Ryan includes as sources."
+)
+REVISE_PROMPT = (
+    "You are revising one of Ryan's essays. Apply the requested changes and keep everything else "
+    "that works. Return the complete revised essay in the same format: first line '# Title', then "
+    "the Markdown body. No preamble or notes. Keep existing citations accurate and never invent sources."
+)
 MAX_TURNS = 40
 
 
@@ -44,12 +64,12 @@ def run_tool(name, tool_input):
         return f"Tool error: {e}", True
 
 
-def ask_agent(client, messages):
+def ask_agent(client, messages, system=SYSTEM_PROMPT):
     for _ in range(MAX_TURNS):
         response = client.beta.messages.create(
             model=MODEL,
             max_tokens=16000,
-            system=SYSTEM_PROMPT,
+            system=system,
             tools=TOOL_DEFINITIONS,
             messages=messages,
             output_config={"effort": EFFORT},
@@ -145,6 +165,47 @@ def clean_history(raw):
     return out[-60:] if out and out[-1]["role"] == "user" else []
 
 
+def _field(d, key, limit=4000):
+    v = d.get(key)
+    return v.strip()[:limit] if isinstance(v, str) else ""
+
+
+def essay_request(brief):
+    """Turn the Write form into one user message (plus any source files)."""
+    lines = [f"Write an essay. Topic or prompt:\n{_field(brief, 'topic', 8000)}", ""]
+    for label, key in (("Essay type", "type"), ("Target length", "length"), ("Tone", "tone"),
+                       ("Level", "level"), ("Citation style", "citation"),
+                       ("Working title", "title"), ("Extra instructions", "notes")):
+        value = _field(brief, key)
+        if value:
+            lines.append(f"{label}: {value}")
+    files = brief.get("files") if isinstance(brief.get("files"), list) else []
+    blocks = [file_to_block(f) for f in files if isinstance(f, dict) and f.get("data")]
+    if blocks:
+        lines.append("Use the attached files as sources and source material.")
+    return [{"role": "user", "content": [*blocks, {"type": "text", "text": "\n".join(lines)}]}]
+
+
+def revise_request(data):
+    essay = _field(data, "essay", 120_000)
+    title = _field(data, "title", 300)
+    instructions = _field(data, "instructions", 4000) or "Polish the essay."
+    text = f"Here is the essay:\n\n# {title}\n\n{essay}\n\nRequested changes: {instructions}"
+    return [{"role": "user", "content": text}]
+
+
+def split_title(text):
+    """Pull '# Title' off the top of the model's essay output."""
+    text = text.strip()
+    start = text.find("# ")
+    if start > 0 and text[start - 1] == "\n":
+        text = text[start:]
+    if text.startswith("# "):
+        first, _, rest = text.partition("\n")
+        return first[2:].strip(), rest.strip()
+    return "", text
+
+
 class handler(BaseHTTPRequestHandler):
     def _send(self, status, payload):
         body = json.dumps(payload).encode()
@@ -172,16 +233,28 @@ class handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "Bad request."})
         if data.get("check"):
             return self._send(200, {"ok": True})
+        mode = data.get("mode", "chat")
         if not os.getenv("ANTHROPIC_API_KEY"):
             return self._send(500, {"error": "No ANTHROPIC_API_KEY set on the server."})
+        system = SYSTEM_PROMPT
         try:
-            messages = clean_history(data.get("messages"))
+            if mode == "essay":
+                brief = data.get("brief") if isinstance(data.get("brief"), dict) else {}
+                if not _field(brief, "topic"):
+                    return self._send(400, {"error": "Add a topic or prompt first."})
+                messages, system = essay_request(brief), ESSAY_PROMPT
+            elif mode == "revise":
+                if not _field(data, "essay"):
+                    return self._send(400, {"error": "There's no essay text to revise."})
+                messages, system = revise_request(data), REVISE_PROMPT
+            else:
+                messages = clean_history(data.get("messages"))
         except ValueError as e:
             return self._send(400, {"error": f"Couldn't read that file: {e}"})
         if not messages:
             return self._send(400, {"error": "No message to answer."})
         try:
-            reply = ask_agent(anthropic.Anthropic(), messages)
+            reply = ask_agent(anthropic.Anthropic(), messages, system)
         except anthropic.AuthenticationError:
             return self._send(502, {"error": "The API key was rejected. Check ANTHROPIC_API_KEY."})
         except anthropic.RateLimitError:
@@ -190,4 +263,10 @@ class handler(BaseHTTPRequestHandler):
             return self._send(502, {"error": "Couldn't reach the Anthropic API."})
         except anthropic.APIStatusError as e:
             return self._send(502, {"error": f"API error ({e.status_code}): {e.message}"})
+        if mode in ("essay", "revise"):
+            if reply.startswith("("):
+                return self._send(502, {"error": reply.strip("()")})
+            title, body = split_title(reply)
+            return self._send(200, {"title": title or _field(data.get("brief") or {}, "title") or _field(data, "title") or "Untitled essay",
+                                    "content": body})
         self._send(200, {"reply": reply})

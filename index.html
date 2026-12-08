@@ -3,328 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="description" content="Ryan's personal assistant for chat, essays and research.">
 <title>Ryan's Agent</title>
-<style>
-  :root {
-    --bg: #0e0f11; --panel: #16181b; --line: #25282d; --text: #e8e6e1;
-    --muted: #8b8d91; --accent: #d9b26f; --user: #22252a; --err: #e0786a;
-  }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; }
-  body {
-    background: var(--bg); color: var(--text);
-    font: 16px/1.6 ui-sans-serif, -apple-system, "Segoe UI", Inter, system-ui, sans-serif;
-    display: flex; flex-direction: column;
-  }
-  header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 16px 24px; border-bottom: 1px solid var(--line);
-  }
-  header h1 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 0; }
-  header h1 span { color: var(--accent); }
-  .meta { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 13px; }
-  button.ghost {
-    background: none; border: 1px solid var(--line); color: var(--text);
-    border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
-  }
-  button.ghost:hover { border-color: var(--muted); }
-  main { flex: 1; overflow-y: auto; }
-  .thread { max-width: 760px; margin: 0 auto; padding: 32px 24px 24px; }
-  .empty { text-align: center; color: var(--muted); margin-top: 18vh; }
-  .empty h2 { color: var(--text); font-weight: 500; font-size: 28px; margin: 0 0 8px; }
-  .chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
-  .chips button {
-    background: var(--panel); border: 1px solid var(--line); color: var(--text);
-    border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 14px; cursor: pointer;
-  }
-  .chips button:hover { border-color: var(--accent); }
-  .msg { margin: 0 0 22px; display: flex; }
-  .msg.user { justify-content: flex-end; }
-  .msg.user .bubble { background: var(--user); border-radius: 14px; padding: 10px 16px; max-width: 80%; }
-  .msg.assistant .bubble { max-width: 100%; }
-  .msg.error .bubble { color: var(--err); }
-  .bubble p { margin: 0 0 10px; } .bubble p:last-child { margin: 0; }
-  .bubble pre {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-    padding: 12px; overflow-x: auto; font-size: 14px;
-  }
-  .bubble code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9em; }
-  .bubble :not(pre) > code { background: var(--panel); padding: 1px 5px; border-radius: 4px; }
-  .typing span {
-    display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%;
-    background: var(--muted); animation: blink 1.2s infinite both;
-  }
-  .typing span:nth-child(2) { animation-delay: .2s; } .typing span:nth-child(3) { animation-delay: .4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .2 } 40% { opacity: 1 } }
-  footer { padding: 12px 24px calc(18px + env(safe-area-inset-bottom)); }
-  form.composer {
-    max-width: 760px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 10px 10px 16px;
-  }
-  form.composer:focus-within { border-color: #3a3e44; }
-  textarea {
-    flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--text);
-    font: inherit; max-height: 200px; padding: 6px 0;
-  }
-  button.send {
-    background: var(--accent); color: #111; border: 0; border-radius: 10px;
-    width: 38px; height: 38px; font-size: 18px; cursor: pointer; flex: none;
-  }
-  button.send:disabled { opacity: .35; cursor: default; }
-  .gate { max-width: 340px; margin: 22vh auto 0; padding: 0 24px; text-align: center; }
-  .gate h2 { font-weight: 500; margin: 0 0 18px; }
-  .gate input {
-    width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text);
-    border-radius: 10px; padding: 12px 14px; font: inherit; margin-bottom: 10px;
-  }
-  .gate button { width: 100%; background: var(--accent); color: #111; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; cursor: pointer; }
-  .gate .err { color: var(--err); font-size: 14px; min-height: 22px; }
-  .composer-wrap { max-width: 760px; margin: 0 auto; }
-  .attached { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-  .attached span {
-    display: inline-flex; align-items: center; gap: 6px; background: var(--panel);
-    border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; font-size: 13px;
-  }
-  .attached button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; padding: 0 4px; }
-  .attached button:hover { color: var(--text); }
-  button.attach {
-    background: none; border: 0; color: var(--muted); cursor: pointer; flex: none;
-    width: 34px; height: 38px; font-size: 20px; margin-left: -6px;
-  }
-  button.attach:hover { color: var(--text); }
-  .files { color: var(--muted); font-size: 13px; margin-bottom: 4px; text-align: right; }
-  .hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
-  [hidden] { display: none !important; }
-</style>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%230a84ff'/%3E%3Cstop offset='1' stop-color='%235e5ce6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='43' font-family='-apple-system,Helvetica,Arial' font-size='30' font-weight='700' fill='white' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
-<header>
-  <h1>Ryan's <span>Agent</span></h1>
-  <div class="meta"><span id="model"></span><button class="ghost" id="newChat" type="button">New chat</button></div>
-</header>
-
 <div id="gate" class="gate" hidden>
-  <h2>Enter password</h2>
-  <form id="gateForm">
-    <input id="pw" type="password" autocomplete="current-password" placeholder="Password" autofocus>
-    <div class="err" id="gateErr"></div>
-    <button type="submit">Continue</button>
+  <form class="gate-card" id="gateForm" autocomplete="on">
+    <div class="brand-mark">R</div>
+    <h1>Ryan's Agent</h1>
+    <p>Enter your password to continue.</p>
+    <div class="gate-field">
+      <label class="sr-only" for="pw">Password</label>
+      <input class="input" id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+      <button class="send-btn" type="submit" aria-label="Sign in">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+      </button>
+    </div>
+    <div class="gate-err" id="gateErr" role="alert"></div>
   </form>
 </div>
 
-<main id="app" hidden>
-  <div class="thread" id="thread">
-    <div class="empty" id="empty">
-      <h2>What can I help with?</h2>
-      <div>Ask anything, attach a file, or paste a link for me to read.</div>
-      <div class="chips">
-        <button type="button">What's 1234 * 5678?</button>
-        <button type="button">What day is it?</button>
-        <button type="button">Help me plan my week</button>
-        <button type="button">Summarize https://en.wikipedia.org/wiki/Vercel</button>
+<div id="shell" hidden>
+  <nav class="gnav" aria-label="Main">
+    <a class="brand" href="#/chat"><span class="brand-mark">R</span><span>Ryan's Agent</span></a>
+    <div class="tabs" role="tablist">
+      <a class="tab" data-tab="chat" href="#/chat">Chat</a>
+      <a class="tab" data-tab="essays" href="#/essays">Essays</a>
+      <a class="tab" data-tab="write" href="#/write">Write</a>
+    </div>
+    <div class="nav-right">
+      <div class="menu-wrap">
+        <button class="icon-btn" id="acctBtn" aria-label="Menu" aria-haspopup="true">
+          <svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="16" cy="10" r="1.6"/></svg>
+        </button>
       </div>
     </div>
-  </div>
-</main>
+  </nav>
+  <main id="view"></main>
+</div>
 
-<footer id="foot" hidden>
-  <div class="composer-wrap">
-    <div class="attached" id="attached" hidden></div>
-    <form class="composer" id="composer">
-      <button class="attach" id="attach" type="button" aria-label="Attach files" title="Attach PDF, Word, images or text files">&#128206;</button>
-      <input id="fileInput" type="file" multiple hidden
-        accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.json,.py,.html,.xml,.tsv,.log,.js,.css">
-      <textarea id="input" rows="1" placeholder="Message Ryan's agent, paste a link, or attach files..."></textarea>
-      <button class="send" id="send" type="submit" aria-label="Send">&uarr;</button>
-    </form>
-    <div class="hint">Attach PDF, Word, images or text files (up to 3 MB in total). Paste a link, like a public LinkedIn profile, and it can read it.</div>
-  </div>
-</footer>
-
-<script>
-const $ = (id) => document.getElementById(id);
-const thread = $("thread"), input = $("input"), send = $("send");
-let history = JSON.parse(sessionStorage.getItem("history") || "[]");
-let password = localStorage.getItem("pw") || "";
-let busy = false;
-let pendingFiles = [];
-const MAX_BYTES = 3 * 1024 * 1024;       // raw size allowed for new attachments
-const MAX_BODY = 4_200_000;               // Vercel caps a request near 4.5 MB
-const EXTS = ["pdf","docx","png","jpg","jpeg","gif","webp","txt","md","csv","json","py","html","xml","tsv","log","js","css"];
-
-function esc(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-function md(text) {
-  const parts = text.split(/```[\w-]*\n?([\s\S]*?)```/g);
-  return parts.map((p, i) => {
-    if (i % 2) return "<pre><code>" + esc(p.replace(/\n$/, "")) + "</code></pre>";
-    return esc(p).trim().split(/\n{2,}/).filter(Boolean).map((para) =>
-      "<p>" + para
-        .replace(/`([^`]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-        .replace(/\n/g, "<br>") + "</p>").join("");
-  }).join("");
-}
-function addMsg(role, text, files) {
-  $("empty").hidden = true;
-  const row = document.createElement("div");
-  row.className = "msg " + role;
-  if (files && files.length) {
-    row.style.flexDirection = "column"; row.style.alignItems = "flex-end";
-    const f = document.createElement("div");
-    f.className = "files";
-    f.textContent = "\u{1F4CE} " + files.map((x) => x.name).join(", ");
-    row.appendChild(f);
-  }
-  const b = document.createElement("div");
-  b.className = "bubble";
-  if (role === "user") b.textContent = text; else b.innerHTML = md(text);
-  row.appendChild(b);
-  thread.appendChild(row);
-  $("app").scrollTop = $("app").scrollHeight;
-  return row;
-}
-function render() {
-  thread.querySelectorAll(".msg").forEach((n) => n.remove());
-  $("empty").hidden = history.length > 0;
-  history.forEach((m) => addMsg(m.role, m.content, m.files));
-}
-function save() {
-  // File contents stay in memory only; storage keeps the names.
-  const slim = history.map((m) => m.files ? { ...m, files: m.files.map((f) => ({ name: f.name })) } : m);
-  try { sessionStorage.setItem("history", JSON.stringify(slim)); } catch {}
-}
-function payload() {
-  // Send file contents newest-first while they fit under the request size limit.
-  let budget = MAX_BODY - JSON.stringify(history.map((m) => ({ role: m.role, content: m.content }))).length;
-  const msgs = history.map((m) => ({ role: m.role, content: m.content }));
-  for (let i = history.length - 1; i >= 0; i--) {
-    const files = (history[i].files || []).filter((f) => f.data);
-    if (!files.length) continue;
-    const size = files.reduce((n, f) => n + f.data.length + f.name.length + 40, 0);
-    if (size <= budget) { msgs[i].files = files; budget -= size; }
-    else msgs[i].content = (msgs[i].content || "") + "\n\n(Earlier I attached: " + files.map((f) => f.name).join(", ") + ")";
-  }
-  return msgs;
-}
-function showAttached() {
-  const box = $("attached");
-  box.innerHTML = "";
-  box.hidden = !pendingFiles.length;
-  pendingFiles.forEach((f, i) => {
-    const chip = document.createElement("span");
-    chip.textContent = f.name;
-    const x = document.createElement("button");
-    x.type = "button"; x.textContent = "\u00d7"; x.setAttribute("aria-label", "Remove " + f.name);
-    x.onclick = () => { pendingFiles.splice(i, 1); showAttached(); };
-    chip.appendChild(x); box.appendChild(chip);
-  });
-}
-function readFile(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve({ name: file.name, size: file.size, data: String(r.result).split(",")[1] || "" });
-    r.onerror = () => reject(new Error("Couldn't read " + file.name));
-    r.readAsDataURL(file);
-  });
-}
-async function addFiles(list) {
-  for (const file of list) {
-    const ext = file.name.split(".").pop().toLowerCase();
-    if (!EXTS.includes(ext)) { addMsg("error", file.name + ": that file type isn't supported."); continue; }
-    const used = pendingFiles.reduce((n, f) => n + f.size, 0);
-    if (used + file.size > MAX_BYTES) { addMsg("error", file.name + " is too big. Attachments can be up to 3 MB in total per message."); continue; }
-    try { pendingFiles.push(await readFile(file)); } catch (e) { addMsg("error", e.message); }
-  }
-  showAttached();
-}
-
-async function api(body) {
-  const r = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-App-Password": password },
-    body: JSON.stringify(body),
-  });
-  let data = {};
-  try { data = await r.json(); } catch {}
-  return { status: r.status, data };
-}
-
-async function ask(text) {
-  text = text.trim();
-  if (busy || (!text && !pendingFiles.length)) return;
-  const files = pendingFiles; pendingFiles = []; showAttached();
-  if (!text) text = "Please look at the attached file(s).";
-  busy = true; send.disabled = true;
-  history.push(files.length ? { role: "user", content: text, files } : { role: "user", content: text });
-  addMsg("user", text, files);
-  const pending = addMsg("assistant", "");
-  pending.querySelector(".bubble").innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
-  try {
-    const { status, data } = await api({ messages: payload() });
-    pending.remove();
-    if (status === 401) { history.pop(); pendingFiles = files; showAttached(); save(); render(); showGate("Password changed. Enter it again."); return; }
-    if (data.reply !== undefined) {
-      history.push({ role: "assistant", content: data.reply });
-      addMsg("assistant", data.reply);
-    } else {
-      history.pop(); pendingFiles = files; showAttached();
-      addMsg("error", data.error || (status === 413 ? "Those files are too big to send." : "Something went wrong (" + status + ")."));
-    }
-  } catch (e) {
-    pending.remove(); history.pop(); pendingFiles = files; showAttached();
-    addMsg("error", "Couldn't reach the server. Check your connection.");
-  } finally {
-    save(); busy = false; send.disabled = false; input.focus();
-  }
-}
-
-function showGate(msg) {
-  $("gate").hidden = false; $("app").hidden = true; $("foot").hidden = true;
-  $("gateErr").textContent = msg || ""; $("pw").focus();
-}
-function showApp() {
-  $("gate").hidden = true; $("app").hidden = false; $("foot").hidden = false;
-  render(); input.focus();
-}
-
-$("gateForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  password = $("pw").value;
-  const { status } = await api({ check: true });
-  if (status === 200) { localStorage.setItem("pw", password); showApp(); }
-  else showGate("Wrong password.");
-});
-$("composer").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const t = input.value; input.value = ""; input.style.height = "auto"; ask(t);
-});
-input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
-});
-input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = input.scrollHeight + "px"; });
-document.querySelectorAll(".chips button").forEach((b) => b.addEventListener("click", () => ask(b.textContent)));
-$("newChat").addEventListener("click", () => { history = []; pendingFiles = []; showAttached(); save(); render(); input.focus(); });
-$("attach").addEventListener("click", () => $("fileInput").click());
-$("fileInput").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
-document.addEventListener("dragover", (e) => e.preventDefault());
-document.addEventListener("drop", (e) => {
-  e.preventDefault();
-  if (!$("app").hidden && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]);
-});
-
-(async () => {
-  try {
-    const r = await fetch("/api/chat");
-    const info = await r.json();
-    $("model").textContent = info.model || "";
-    if (!info.password_required) return showApp();
-  } catch {}
-  const { status } = password ? await api({ check: true }) : { status: 401 };
-  status === 200 ? showApp() : showGate();
-})();
-</script>
+<input type="file" id="importInput" accept="application/json,.json" hidden>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="/assets/app.js"></script>
 </body>
 </html>

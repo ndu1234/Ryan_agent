@@ -61,4 +61,7 @@ It opens at http://localhost:8501.
 
 - Pushes to `main` deploy automatically.
 - Set these in the Vercel project's Environment Variables: `ANTHROPIC_API_KEY` (required), `APP_PASSWORD` (recommended), and optionally `AGENT_MODEL` and `AGENT_EFFORT`.
+- The web app has three areas: **Chat** (history saved, files and links), **Write** (essay brief to full draft), and **Essays** (library with search, filters, four document templates, editing, AI revisions with version history, and Word/Markdown/text/PDF export).
+- Chats and essays are stored in the browser's local storage, not on a server. Use the menu (top right) to export or import a backup.
+- Front end: `index.html`, `assets/app.css`, `assets/app.js` (no build step).
 - `api/requirements.txt` holds the function's packages (just `anthropic`), so Streamlit isn't installed on Vercel.
