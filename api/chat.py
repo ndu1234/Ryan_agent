@@ -6,8 +6,13 @@ Header: X-App-Password (required when APP_PASSWORD is set)
 Returns: {"reply": "..."}
 """
 
+import base64
+import binascii
 import hmac
+import io
 import json
+import re
+import zipfile
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
@@ -22,7 +27,8 @@ MODEL = os.getenv("AGENT_MODEL", "claude-opus-5-5")
 EFFORT = os.getenv("AGENT_EFFORT", "medium")
 SYSTEM_PROMPT = (
     "You are Ryan's helpful assistant. Answer clearly and briefly. "
-    "Use the tools you have when they help, for example the calculator for math. "
+    "Use the tools you have when they help, for example the calculator for math "
+    "and fetch_url to read a link the user shares. "
     "Give good suggestions and ideas to help Ryan succeed in his work."
 )
 MAX_TURNS = 40
@@ -73,16 +79,67 @@ def ask_agent(client, messages):
     return "(Stopped: too many tool steps.)"
 
 
+IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+               "gif": "image/gif", "webp": "image/webp"}
+TEXT_TYPES = {"txt", "md", "csv", "json", "py", "html", "xml", "tsv", "log", "js", "css"}
+
+
+def docx_to_text(data):
+    """Pull the paragraphs out of a Word file using only the standard library."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        xml = z.read("word/document.xml").decode("utf-8", "replace")
+    paragraphs = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
+    lines = ["".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", p)) for p in paragraphs]
+    return "\n".join(lines).strip()
+
+
+def file_to_block(f):
+    """Turn one uploaded file {name, data(base64)} into an API content block."""
+    name = str(f.get("name") or "file")[:200]
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    try:
+        data = base64.b64decode(f.get("data") or "", validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(f"{name} could not be read.")
+    if ext in IMAGE_TYPES:
+        return {"type": "image", "source": {"type": "base64", "media_type": IMAGE_TYPES[ext],
+                                            "data": base64.standard_b64encode(data).decode()}}
+    if ext == "pdf":
+        return {"type": "document", "title": name, "source": {
+            "type": "base64", "media_type": "application/pdf",
+            "data": base64.standard_b64encode(data).decode()}}
+    if ext == "docx":
+        try:
+            text = docx_to_text(data)
+        except (zipfile.BadZipFile, KeyError):
+            raise ValueError(f"{name} isn't a readable Word file.")
+    elif ext in TEXT_TYPES:
+        text = data.decode("utf-8", "replace")
+    else:
+        raise ValueError(f"{name}: that file type isn't supported.")
+    return {"type": "document", "title": name,
+            "source": {"type": "text", "media_type": "text/plain", "data": text or "(empty file)"}}
+
+
 def clean_history(raw):
-    """Accept only plain text turns from the browser, alternating, ending on user."""
+    """Build API messages from the browser's history: text turns, plus files on user turns."""
     out = []
     for m in raw if isinstance(raw, list) else []:
-        role, content = m.get("role"), m.get("content")
-        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-            if out and out[-1]["role"] == role:
-                out[-1]["content"] += "\n\n" + content
-            else:
-                out.append({"role": role, "content": content})
+        if not isinstance(m, dict):
+            continue
+        role, text = m.get("role"), m.get("content")
+        text = text.strip() if isinstance(text, str) else ""
+        files = m.get("files") if role == "user" and isinstance(m.get("files"), list) else []
+        blocks = [file_to_block(f) for f in files if isinstance(f, dict) and f.get("data")]
+        if role not in ("user", "assistant") or not (text or blocks):
+            continue
+        if blocks and not text:
+            text = "Please look at the attached file(s)."
+        content = [*blocks, {"type": "text", "text": text}]
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(content)
+        else:
+            out.append({"role": role, "content": content})
     while out and out[0]["role"] != "user":
         out.pop(0)
     return out[-60:] if out and out[-1]["role"] == "user" else []
@@ -100,6 +157,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._send(200, {"ok": True, "model": MODEL,
+                         "tools": [t["name"] for t in TOOL_DEFINITIONS],
                          "password_required": bool(os.getenv("APP_PASSWORD"))})
 
     def do_POST(self):
@@ -108,7 +166,7 @@ class handler(BaseHTTPRequestHandler):
         if password and not hmac.compare_digest(given.encode(), password.encode()):
             return self._send(401, {"error": "Wrong password."})
         try:
-            length = min(int(self.headers.get("Content-Length", 0)), 1_000_000)
+            length = min(int(self.headers.get("Content-Length", 0)), 5_000_000)
             data = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self._send(400, {"error": "Bad request."})
@@ -116,7 +174,10 @@ class handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if not os.getenv("ANTHROPIC_API_KEY"):
             return self._send(500, {"error": "No ANTHROPIC_API_KEY set on the server."})
-        messages = clean_history(data.get("messages"))
+        try:
+            messages = clean_history(data.get("messages"))
+        except ValueError as e:
+            return self._send(400, {"error": f"Couldn't read that file: {e}"})
         if not messages:
             return self._send(400, {"error": "No message to answer."})
         try:

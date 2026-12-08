@@ -79,6 +79,21 @@
   }
   .gate button { width: 100%; background: var(--accent); color: #111; border: 0; border-radius: 10px; padding: 12px; font: inherit; font-weight: 600; cursor: pointer; }
   .gate .err { color: var(--err); font-size: 14px; min-height: 22px; }
+  .composer-wrap { max-width: 760px; margin: 0 auto; }
+  .attached { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .attached span {
+    display: inline-flex; align-items: center; gap: 6px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px 4px 10px; font-size: 13px;
+  }
+  .attached button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; padding: 0 4px; }
+  .attached button:hover { color: var(--text); }
+  button.attach {
+    background: none; border: 0; color: var(--muted); cursor: pointer; flex: none;
+    width: 34px; height: 38px; font-size: 20px; margin-left: -6px;
+  }
+  button.attach:hover { color: var(--text); }
+  .files { color: var(--muted); font-size: 13px; margin-bottom: 4px; text-align: right; }
+  .hint { color: var(--muted); font-size: 12px; text-align: center; margin-top: 8px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -101,21 +116,29 @@
   <div class="thread" id="thread">
     <div class="empty" id="empty">
       <h2>What can I help with?</h2>
-      <div>Ask anything. I can do exact math and tell the time.</div>
+      <div>Ask anything, attach a file, or paste a link for me to read.</div>
       <div class="chips">
         <button type="button">What's 1234 * 5678?</button>
         <button type="button">What day is it?</button>
         <button type="button">Help me plan my week</button>
+        <button type="button">Summarize https://en.wikipedia.org/wiki/Vercel</button>
       </div>
     </div>
   </div>
 </main>
 
 <footer id="foot" hidden>
-  <form class="composer" id="composer">
-    <textarea id="input" rows="1" placeholder="Message Ryan's agent..."></textarea>
-    <button class="send" id="send" type="submit" aria-label="Send">&uarr;</button>
-  </form>
+  <div class="composer-wrap">
+    <div class="attached" id="attached" hidden></div>
+    <form class="composer" id="composer">
+      <button class="attach" id="attach" type="button" aria-label="Attach files" title="Attach PDF, Word, images or text files">&#128206;</button>
+      <input id="fileInput" type="file" multiple hidden
+        accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp,.txt,.md,.csv,.json,.py,.html,.xml,.tsv,.log,.js,.css">
+      <textarea id="input" rows="1" placeholder="Message Ryan's agent, paste a link, or attach files..."></textarea>
+      <button class="send" id="send" type="submit" aria-label="Send">&uarr;</button>
+    </form>
+    <div class="hint">Attach PDF, Word, images or text files (up to 3 MB in total). Paste a link, like a public LinkedIn profile, and it can read it.</div>
+  </div>
 </footer>
 
 <script>
@@ -124,6 +147,10 @@ const thread = $("thread"), input = $("input"), send = $("send");
 let history = JSON.parse(sessionStorage.getItem("history") || "[]");
 let password = localStorage.getItem("pw") || "";
 let busy = false;
+let pendingFiles = [];
+const MAX_BYTES = 3 * 1024 * 1024;       // raw size allowed for new attachments
+const MAX_BODY = 4_200_000;               // Vercel caps a request near 4.5 MB
+const EXTS = ["pdf","docx","png","jpg","jpeg","gif","webp","txt","md","csv","json","py","html","xml","tsv","log","js","css"];
 
 function esc(s) {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -140,10 +167,17 @@ function md(text) {
         .replace(/\n/g, "<br>") + "</p>").join("");
   }).join("");
 }
-function addMsg(role, text) {
+function addMsg(role, text, files) {
   $("empty").hidden = true;
   const row = document.createElement("div");
   row.className = "msg " + role;
+  if (files && files.length) {
+    row.style.flexDirection = "column"; row.style.alignItems = "flex-end";
+    const f = document.createElement("div");
+    f.className = "files";
+    f.textContent = "\u{1F4CE} " + files.map((x) => x.name).join(", ");
+    row.appendChild(f);
+  }
   const b = document.createElement("div");
   b.className = "bubble";
   if (role === "user") b.textContent = text; else b.innerHTML = md(text);
@@ -155,9 +189,57 @@ function addMsg(role, text) {
 function render() {
   thread.querySelectorAll(".msg").forEach((n) => n.remove());
   $("empty").hidden = history.length > 0;
-  history.forEach((m) => addMsg(m.role, m.content));
+  history.forEach((m) => addMsg(m.role, m.content, m.files));
 }
-function save() { sessionStorage.setItem("history", JSON.stringify(history)); }
+function save() {
+  // File contents stay in memory only; storage keeps the names.
+  const slim = history.map((m) => m.files ? { ...m, files: m.files.map((f) => ({ name: f.name })) } : m);
+  try { sessionStorage.setItem("history", JSON.stringify(slim)); } catch {}
+}
+function payload() {
+  // Send file contents newest-first while they fit under the request size limit.
+  let budget = MAX_BODY - JSON.stringify(history.map((m) => ({ role: m.role, content: m.content }))).length;
+  const msgs = history.map((m) => ({ role: m.role, content: m.content }));
+  for (let i = history.length - 1; i >= 0; i--) {
+    const files = (history[i].files || []).filter((f) => f.data);
+    if (!files.length) continue;
+    const size = files.reduce((n, f) => n + f.data.length + f.name.length + 40, 0);
+    if (size <= budget) { msgs[i].files = files; budget -= size; }
+    else msgs[i].content = (msgs[i].content || "") + "\n\n(Earlier I attached: " + files.map((f) => f.name).join(", ") + ")";
+  }
+  return msgs;
+}
+function showAttached() {
+  const box = $("attached");
+  box.innerHTML = "";
+  box.hidden = !pendingFiles.length;
+  pendingFiles.forEach((f, i) => {
+    const chip = document.createElement("span");
+    chip.textContent = f.name;
+    const x = document.createElement("button");
+    x.type = "button"; x.textContent = "\u00d7"; x.setAttribute("aria-label", "Remove " + f.name);
+    x.onclick = () => { pendingFiles.splice(i, 1); showAttached(); };
+    chip.appendChild(x); box.appendChild(chip);
+  });
+}
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve({ name: file.name, size: file.size, data: String(r.result).split(",")[1] || "" });
+    r.onerror = () => reject(new Error("Couldn't read " + file.name));
+    r.readAsDataURL(file);
+  });
+}
+async function addFiles(list) {
+  for (const file of list) {
+    const ext = file.name.split(".").pop().toLowerCase();
+    if (!EXTS.includes(ext)) { addMsg("error", file.name + ": that file type isn't supported."); continue; }
+    const used = pendingFiles.reduce((n, f) => n + f.size, 0);
+    if (used + file.size > MAX_BYTES) { addMsg("error", file.name + " is too big. Attachments can be up to 3 MB in total per message."); continue; }
+    try { pendingFiles.push(await readFile(file)); } catch (e) { addMsg("error", e.message); }
+  }
+  showAttached();
+}
 
 async function api(body) {
   const r = await fetch("/api/chat", {
@@ -171,25 +253,28 @@ async function api(body) {
 }
 
 async function ask(text) {
-  if (busy || !text.trim()) return;
+  text = text.trim();
+  if (busy || (!text && !pendingFiles.length)) return;
+  const files = pendingFiles; pendingFiles = []; showAttached();
+  if (!text) text = "Please look at the attached file(s).";
   busy = true; send.disabled = true;
-  history.push({ role: "user", content: text });
-  addMsg("user", text);
+  history.push(files.length ? { role: "user", content: text, files } : { role: "user", content: text });
+  addMsg("user", text, files);
   const pending = addMsg("assistant", "");
   pending.querySelector(".bubble").innerHTML = '<div class="typing"><span></span><span></span><span></span></div>';
   try {
-    const { status, data } = await api({ messages: history });
+    const { status, data } = await api({ messages: payload() });
     pending.remove();
-    if (status === 401) { history.pop(); save(); render(); showGate("Password changed. Enter it again."); return; }
+    if (status === 401) { history.pop(); pendingFiles = files; showAttached(); save(); render(); showGate("Password changed. Enter it again."); return; }
     if (data.reply !== undefined) {
       history.push({ role: "assistant", content: data.reply });
       addMsg("assistant", data.reply);
     } else {
-      history.pop();
-      addMsg("error", data.error || "Something went wrong (" + status + ").");
+      history.pop(); pendingFiles = files; showAttached();
+      addMsg("error", data.error || (status === 413 ? "Those files are too big to send." : "Something went wrong (" + status + ")."));
     }
   } catch (e) {
-    pending.remove(); history.pop();
+    pending.remove(); history.pop(); pendingFiles = files; showAttached();
     addMsg("error", "Couldn't reach the server. Check your connection.");
   } finally {
     save(); busy = false; send.disabled = false; input.focus();
@@ -221,7 +306,14 @@ input.addEventListener("keydown", (e) => {
 });
 input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = input.scrollHeight + "px"; });
 document.querySelectorAll(".chips button").forEach((b) => b.addEventListener("click", () => ask(b.textContent)));
-$("newChat").addEventListener("click", () => { history = []; save(); render(); input.focus(); });
+$("newChat").addEventListener("click", () => { history = []; pendingFiles = []; showAttached(); save(); render(); input.focus(); });
+$("attach").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", (e) => { addFiles([...e.target.files]); e.target.value = ""; });
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (!$("app").hidden && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]);
+});
 
 (async () => {
   try {
