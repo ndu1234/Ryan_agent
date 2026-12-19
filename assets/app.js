@@ -266,6 +266,8 @@ const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let dictation = null;   // { rec, field, btn, placeholder, onType }
 const micButton = (target, cls = "") => Recognition
   ? `<button type="button" class="icon-btn mic-btn ${cls}" data-mic="${target}" aria-label="Dictate" aria-pressed="false" title="Dictate">${ICON.mic}</button>` : "";
+// Every search bar is built here, so each one gets the mic.
+const searchBar = (id, label) => `<div class="search-wrap"><input class="search" id="${id}" type="search" placeholder="${label}" aria-label="${label}">${micButton("#" + id)}</div>`;
 function stopDictation() {
   const d = dictation; if (!d) return;
   dictation = null;     // late results are ignored from here on
@@ -365,7 +367,7 @@ function renderChat(main, id) {
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <button class="btn btn-primary" id="newChat">${ICON.plus} New chat</button>
-        <div class="search-wrap"><input class="search" id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats">${micButton("#chatSearch")}</div>
+        ${searchBar("chatSearch", "Search chats")}
       </div>
       <div class="chat-list" id="chatList"></div>
       <div class="sidebar-foot">Chats are saved in this browser. Use the menu to export a backup.</div>
@@ -632,7 +634,7 @@ function renderLibrary(main) {
       ${S.essays.length ? `<div class="toolbar">
         <div class="chips" id="filters">${types.map((t) => `<button class="chip ${t === S.prefs.filter ? "active" : ""}" data-f="${esc(t)}">${esc(t)}</button>`).join("")}</div>
         <div class="toolbar-right">
-          <div class="search-wrap"><input class="search" id="essaySearch" type="search" placeholder="Search essays" aria-label="Search essays">${micButton("#essaySearch")}</div>
+          ${searchBar("essaySearch", "Search essays")}
           <select class="select" id="sort" aria-label="Sort">
             ${[["new", "Newest"], ["old", "Oldest"], ["edited", "Recently edited"], ["az", "Title A to Z"], ["long", "Longest"]].map(([v, l]) => `<option value="${v}" ${S.prefs.sort === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
