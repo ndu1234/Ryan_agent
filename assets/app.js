@@ -1,9 +1,9 @@
-/* Ryan's Agent: chat, essay writer and essay library. Everything is stored in this browser. */
+/* Ryan's Agent: chat, essay writer and essay library. Saved to the shared library (/api/library), with a copy in this browser. */
 (() => {
 "use strict";
 
 // ---------- Constants ----------
-const KEYS = { chats: "ra.chats", essays: "ra.essays", pw: "ra.pw", draft: "ra.draft", prefs: "ra.prefs" };
+const KEYS = { chats: "ra.chats", essays: "ra.essays", pw: "ra.pw", draft: "ra.draft", prefs: "ra.prefs", sync: "ra.sync", removed: "ra.removed" };
 const EXTS = ["pdf","docx","png","jpg","jpeg","gif","webp","txt","md","csv","json","py","html","xml","tsv","log","js","css"];
 const MAX_UPLOAD = 3 * 1024 * 1024;   // raw bytes per message
 const MAX_BODY = 4_200_000;           // Vercel request limit is about 4.5 MB
@@ -45,7 +45,7 @@ const now = () => Date.now();
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 function persist(k, v) {
   try { localStorage.setItem(k, JSON.stringify(v)); return true; }
-  catch { toast("Browser storage is full. Export a backup, then delete old chats."); return false; }
+  catch { toast("This browser's storage is full. Export a backup, then delete old chats."); return false; }
 }
 const fmtDate = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const fmtTime = (t) => new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -65,8 +65,9 @@ const S = {
   busy: null,          // AbortController for the running request
   model: "",
 };
-const saveChats = () => persist(KEYS.chats, S.chats.map((c) => ({ ...c, messages: c.messages.map(stripFiles) })));
-const saveEssays = () => persist(KEYS.essays, S.essays);
+const slimChat = (c) => ({ ...c, messages: c.messages.map(stripFiles) });
+const saveChats = () => { const ok = persist(KEYS.chats, S.chats.map(slimChat)); scheduleSync(); return ok; };
+const saveEssays = () => { const ok = persist(KEYS.essays, S.essays); scheduleSync(); return ok; };
 const savePrefs = () => persist(KEYS.prefs, S.prefs);
 const stripFiles = (m) => m.files ? { ...m, files: m.files.map((f) => ({ name: f.name })) } : m;
 
@@ -163,6 +164,179 @@ async function api(body, signal) {
   if (!r.ok || data.error) throw new Error(data.error || (r.status === 413 ? "Those files are too big to send." : `Something went wrong (${r.status}).`));
   return data;
 }
+
+// ---------- Shared library sync ----------
+// Each item is pushed as a new revision that names the ones it replaces. When two devices
+// save at once, both revisions survive and are merged here, so no edit is lost.
+const Sync = {
+  open: false, running: false, again: false, timer: null, last: 0, warned: false, off: false,
+  state: load(KEYS.sync, {}),       // "essays/ID" -> { revs: [...], hash } as last synced
+  removed: load(KEYS.removed, []),  // deleted here, not yet deleted online
+  gone: new Set(),                  // revisions known to be replaced
+};
+const saveSync = () => { try { localStorage.setItem(KEYS.sync, stable(Sync.state)); localStorage.setItem(KEYS.removed, JSON.stringify(Sync.removed)); } catch {} };
+const stable = (v) => Array.isArray(v) ? `[${v.map((x) => stable(x ?? null)).join()}]`
+  : v && typeof v === "object" ? `{${Object.keys(v).sort().filter((k) => v[k] !== undefined).map((k) => JSON.stringify(k) + ":" + stable(v[k])).join()}}` : JSON.stringify(v ?? null);
+function hashOf(v) {
+  const s = stable(v); let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  return `${s.length}.${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
+}
+const listOf = (kind) => kind === "essays" ? S.essays : S.chats;
+const slim = (kind, x) => kind === "chats" ? slimChat(x) : x;
+const findItem = (key) => { const [kind, id] = key.split("/"); return listOf(kind).find((x) => x.id === id); };
+const okId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+// Anything from outside this browser is checked before it is shown.
+function cleanItem(kind, x) {
+  if (!x || !okId(x.id)) return null;
+  const str = (v, d = "") => typeof v === "string" ? v : d, num = (v) => Number.isFinite(v) ? v : 0;
+  const base = { ...x, title: str(x.title, "Untitled"), createdAt: num(x.createdAt), updatedAt: num(x.updatedAt) };
+  if (kind === "chats") return { ...base, messages: (Array.isArray(x.messages) ? x.messages : []).filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+    .map((m) => Array.isArray(m.files) ? { ...m, files: m.files.filter(Boolean).map((f) => ({ name: str(f.name, "file") })) } : m) };
+  return { ...base, content: str(x.content), type: str(x.type, "Essay"), template: TEMPLATES.some((t) => t.id === x.template) ? x.template : "modern",
+    meta: Object.fromEntries(["author", "instructor", "course", "date"].map((k) => [k, str(x.meta?.[k])])),
+    versions: (Array.isArray(x.versions) ? x.versions : []).filter((v) => v && okId(v.id) && typeof v.content === "string").map((v) => ({ id: v.id, title: str(v.title), content: v.content, at: num(v.at), label: str(v.label, "Version") })) };
+}
+// Same inputs give the same result on every device. The latest edit wins; older work is kept.
+function mergeItems(kind, items) {
+  const sorted = [...items].sort((a, b) => a.updatedAt - b.updatedAt || (hashOf(a) < hashOf(b) ? -1 : 1));
+  const win = sorted[sorted.length - 1];
+  if (kind === "essays") {
+    const map = new Map(); sorted.forEach((e) => (e.versions || []).forEach((v) => map.set(v.id, v)));
+    const versions = [...map.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+    if (versions.length > 25) versions.splice(1, versions.length - 25);
+    return { ...win, versions };
+  }
+  const seen = new Set(), messages = [];
+  let n = 0;
+  while (sorted.every((c) => c.messages[n] && hashOf(c.messages[n]) === hashOf(win.messages[n]))) n++;
+  messages.push(...win.messages.slice(0, n));
+  sorted.forEach((c) => c.messages.slice(n).forEach((m) => { const h = hashOf(m); if (!seen.has(h)) { seen.add(h); messages.push(m); } }));
+  return { ...win, messages };
+}
+async function library(body) {
+  const r = await fetch("/api/library", { method: "POST", headers: { "Content-Type": "application/json", "X-App-Password": S.pw }, body: JSON.stringify(body) });
+  let data = {}; try { data = await r.json(); } catch {}
+  if (r.status === 401) { lock("Your password changed. Sign in again."); throw Object.assign(new Error("locked"), { quiet: true }); }
+  if (!r.ok) throw Object.assign(new Error(data.error || `Sync failed (${r.status})`), { off: data.off, skip: r.status === 400 || r.status === 413 });
+  return data;
+}
+async function inBatches(list, size, run) { for (let i = 0; i < list.length; i += size) await Promise.all(list.slice(i, i + size).map(run)); }
+function syncStatus(text, title = "") { const el = $("#syncState"); if (el) { el.textContent = text; el.title = title; } }
+function scheduleSync(ms = 800) { if (!Sync.open || Sync.off) return; clearTimeout(Sync.timer); Sync.timer = setTimeout(syncNow, ms); }
+function removeOnline(kind, id) { const key = `${kind}/${id}`; if (!Sync.removed.includes(key)) Sync.removed.push(key); saveSync(); }
+
+async function pushChanges() {
+  let skipped = 0;
+  await inBatches([...Sync.removed], 4, async (key) => {
+    if (!findItem(key)) { const [kind, id] = key.split("/"); await library({ op: "delete", kind, id }); }
+    (Sync.state[key]?.revs || []).forEach((r) => Sync.gone.add(`${key}/${r}`));
+    Sync.removed = Sync.removed.filter((k) => k !== key); delete Sync.state[key]; saveSync();   // an undone delete uploads again below
+  });
+  const dirty = ["essays", "chats"].flatMap((kind) => listOf(kind).filter((x) => okId(x.id) && (kind === "essays" || x.messages.length))
+    .map((x) => ({ key: `${kind}/${x.id}`, kind, item: slim(kind, x) })))
+    .map((d) => ({ ...d, hash: hashOf(d.item) })).filter((d) => Sync.state[d.key]?.hash !== d.hash);
+  if (dirty.length) syncStatus("Saving...");
+  await inBatches(dirty, 4, async ({ key, kind, item, hash }) => {
+    const parents = Sync.state[key]?.revs || [];
+    try {
+      const { rev } = await library({ op: "put", kind, id: item.id, item, parents });
+      parents.forEach((r) => Sync.gone.add(`${key}/${r}`));
+      Sync.state[key] = { revs: [rev], hash }; saveSync();
+    } catch (e) { if (!e.skip) throw e; skipped++; }
+  });
+  return skipped;
+}
+async function pullChanges() {
+  const online = await library({ op: "list" });
+  const live = (key) => (online.items[key] || []).filter((r) => !Sync.gone.has(`${key}/${r}`));
+  const wanted = Object.keys(online.items).flatMap((key) => {
+    if (Sync.removed.includes(key)) return [];
+    const known = findItem(key) ? Sync.state[key]?.revs || [] : [];
+    return live(key).filter((r) => !known.includes(r)).map((r) => `${key}/${r}`);
+  });
+  const got = {};
+  for (let queue = wanted; queue.length;) {
+    const batch = queue.slice(0, 20), res = await library({ op: "get", refs: batch });
+    Object.assign(got, res.items);
+    queue = [...(res.more ? batch.filter((r) => !res.items[r]) : []), ...queue.slice(20)];
+    if (res.more && !Object.keys(res.items).length) break;
+  }
+  if (S.busy || !Sync.open) { Sync.again = true; return; }
+  // No waiting from here on, so edits made during the download are seen.
+  const changed = new Set(), byKey = {};
+  Object.entries(got).forEach(([ref, v]) => { const i = ref.lastIndexOf("/"); (byKey[ref.slice(0, i)] ||= []).push({ rev: ref.slice(i + 1), parents: v.parents || [], item: v.item }); });
+  Object.entries(byKey).forEach(([key, revs]) => {
+    if (Sync.removed.includes(key)) return;
+    const [kind] = key.split("/"), mine = findItem(key), st = Sync.state[key];
+    const replaced = new Set(revs.flatMap((r) => r.parents));
+    const heads = revs.filter((r) => !replaced.has(r.rev)).map((r) => ({ ...r, item: cleanItem(kind, r.item) })).filter((r) => r.item);
+    if (!heads.length) return;
+    const mineSlim = mine && slim(kind, mine), mineHash = mine && hashOf(mineSlim);
+    const stillMine = mine ? (st?.revs || []).filter((r) => live(key).includes(r) && !replaced.has(r)) : [];
+    const keepMine = mine && (mineHash !== st?.hash || stillMine.length);
+    const merged = mergeItems(kind, [...heads.map((h) => h.item), ...(keepMine ? [mineSlim] : [])]);
+    const hash = hashOf(merged), saved = heads.some((h) => hashOf(h.item) === hash) || (stillMine.length && hash === st.hash);
+    replaced.forEach((r) => Sync.gone.add(`${key}/${r}`));
+    Sync.state[key] = { revs: [...heads.map((h) => h.rev), ...stillMine], hash: saved ? hash : "" };   // "" uploads the merge
+    if (hash === mineHash) return;
+    changed.add(key);
+    if (!mine) { listOf(kind).push(merged); return; }
+    if (kind === "chats") {   // attachments stay in memory on this device
+      const files = new Map(mine.messages.filter((m) => m.files).map((m) => [hashOf(stripFiles(m)), m.files]));
+      merged.messages = merged.messages.map((m) => files.has(hashOf(m)) ? { ...m, files: files.get(hashOf(m)) } : m);
+    }
+    Object.keys(mine).forEach((k) => delete mine[k]); Object.assign(mine, merged);   // same object, so open pages stay linked
+  });
+  Object.keys(Sync.state).filter((key) => !online.items[key]?.length).forEach((key) => {
+    const [kind, id] = key.split("/"), mine = findItem(key);
+    if (mine && online.deleted.includes(key) && hashOf(slim(kind, mine)) === Sync.state[key].hash) {
+      const l = listOf(kind); l.splice(l.findIndex((x) => x.id === id), 1); changed.add(key);
+    }
+    delete Sync.state[key];   // still here and not deleted online: upload it again
+  });
+  saveSync();
+  if (changed.size) { persist(KEYS.essays, S.essays); persist(KEYS.chats, S.chats.map(slimChat)); refreshView(changed); }
+}
+async function syncNow() {
+  if (!Sync.open || Sync.off) return;
+  if (Sync.running) { Sync.again = true; return; }
+  if (S.busy) return scheduleSync(2000);   // wait for the reply being written
+  Sync.running = true; clearTimeout(Sync.timer);
+  try {
+    await pushChanges();
+    if (S.busy || !Sync.open) { Sync.again = true; return; }
+    await pullChanges();
+    const skipped = await pushChanges();   // upload anything that was merged
+    Sync.last = now(); Sync.warned = false;
+    syncStatus(skipped ? "Some items not saved" : "Saved", skipped ? "Some items are too big to save online. They're only in this browser." : "Saved to the shared library");
+  } catch (e) {
+    if (e.quiet) return;
+    if (e.off) { Sync.off = true; syncStatus("On this device", "Shared storage isn't set up, so work is saved in this browser only."); return; }
+    syncStatus("Not synced", "Changes are kept in this browser and will sync later.");
+    if (!Sync.warned) { Sync.warned = true; toast("Couldn't reach the shared library. Changes are kept here and will sync later."); }
+    scheduleSync(30000);
+  } finally {
+    Sync.running = false;
+    if (Sync.again) { Sync.again = false; scheduleSync(); }
+  }
+}
+// Show changes from other devices without disturbing what someone is typing.
+function refreshView(changed) {
+  const [, view = "chat", id] = (location.hash || "#/chat").split("/");
+  if (view === "essays") { if ($(".scrim")) return; if ($("#essaySearch")?.value || document.activeElement?.id === "essaySearch") drawResults($("#essaySearch").value); else route(); }
+  else if (view === "essay") { if (!changed.has(`essays/${id}`) || $("#editBody") || $(".scrim") || document.activeElement?.dataset?.m) return; route(); }
+  else if (view === "chat") {
+    if (S.chatId && !currentChat()) { S.chatId = null; history.replaceState(null, "", "#/chat"); renderThread(); }
+    else if (changed.has(`chats/${S.chatId}`)) renderThread();
+    renderChatList($("#chatSearch")?.value || "");
+  }
+}
+const syncIfStale = () => { if (document.visibilityState === "visible" && now() - Sync.last > 15000) syncNow(); };
+document.addEventListener("visibilitychange", () => document.visibilityState === "hidden" ? syncNow() : syncIfStale());
+window.addEventListener("focus", syncIfStale);
+window.addEventListener("online", () => syncNow());
+window.addEventListener("storage", (e) => { if (e.key === KEYS.sync) scheduleSync(); });   // another tab synced
 
 // ---------- Toasts, modals, menus ----------
 function toast(msg, action) {
@@ -370,7 +544,7 @@ function renderChat(main, id) {
         ${searchBar("chatSearch", "Search chats")}
       </div>
       <div class="chat-list" id="chatList"></div>
-      <div class="sidebar-foot">Chats are saved in this browser. Use the menu to export a backup.</div>
+      <div class="sidebar-foot">Chats and essays are shared with everyone who has the password.</div>
     </aside>
     <section class="chat-main">
       <div class="chat-scroll" id="chatScroll"><div class="thread" id="thread"></div></div>
@@ -453,8 +627,8 @@ function renderChatList(q = "") {
   $$("[data-del]", box).forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     const c = S.chats.find((x) => x.id === b.dataset.del);
-    if (!(await confirmBox({ title: "Delete this chat?", text: `"${c.title}" will be removed from this browser.` }))) return;
-    S.chats = S.chats.filter((x) => x.id !== c.id); saveChats();
+    if (!(await confirmBox({ title: "Delete this chat?", text: `"${c.title}" will be deleted from the shared library, on every device.` }))) return;
+    S.chats = S.chats.filter((x) => x.id !== c.id); removeOnline("chats", c.id); saveChats();
     if (S.chatId === c.id) go("#/chat"); else renderChatList($("#chatSearch")?.value || "");
     toast("Chat deleted", { label: "Undo", run: () => { S.chats.push(c); saveChats(); renderChatList(); } });
   });
@@ -572,7 +746,7 @@ async function runChat(chat, userMsg) {
     // Put the message back so it can be edited or resent.
     const idx = chat.messages.lastIndexOf(userMsg);
     if (idx >= 0) chat.messages.splice(idx, 1);
-    if (!chat.messages.length) { S.chats = S.chats.filter((c) => c !== chat); S.chatId = null; history.replaceState(null, "", "#/chat"); }
+    if (!chat.messages.length) { removeOnline("chats", chat.id); S.chats = S.chats.filter((c) => c !== chat); S.chatId = null; history.replaceState(null, "", "#/chat"); }
     saveChats();
     const input = $("#input");
     if (input && !input.value) { input.value = userMsg.content === "Please look at the attached file(s)." ? "" : userMsg.content; input.dispatchEvent(new Event("input")); }
@@ -604,6 +778,7 @@ function newEssay({ title, content, type = "Essay", template = "modern", brief =
   return e;
 }
 function addVersion(e, title, content, label) {
+  if (!S.essays.includes(e)) S.essays.push(e);   // deleted on another device while open here
   e.title = title; e.content = content; e.updatedAt = now();
   e.versions = e.versions || [];
   e.versions.push({ id: uid(), title, content, at: now(), label });
@@ -784,7 +959,7 @@ function renderWrite(main) {
 // =====================================================================
 function renderReader(main, id) {
   const e = S.essays.find((x) => x.id === id);
-  if (!e) { main.innerHTML = `<div class="view"><div class="empty"><h3>That essay isn't here.</h3><p>It may have been deleted, or it was saved in a different browser.</p><a class="btn btn-primary" href="#/essays">Back to Essays</a></div></div>`; return; }
+  if (!e) { main.innerHTML = `<div class="view"><div class="empty"><h3>That essay isn't here.</h3><p>It may have been deleted, or it is still loading from the shared library.</p><a class="btn btn-primary" href="#/essays">Back to Essays</a></div></div>`; return; }
   let editing = false, viewing = null; // viewing = a past version being previewed
   main.innerHTML = `<div class="view">
     <div class="reader-bar"><div class="inner">
@@ -879,9 +1054,10 @@ function renderReader(main, id) {
   }
   function draw() { $("#rTitle").textContent = e.title; actions(); sheet(); side(); }
   async function remove() {
-    if (!(await confirmBox({ title: "Delete this essay?", text: `"${e.title}" and all its versions will be removed from this browser.` }))) return;
+    if (!(await confirmBox({ title: "Delete this essay?", text: `"${e.title}" and all its versions will be deleted from the shared library, on every device.` }))) return;
     const idx = S.essays.indexOf(e);
-    S.essays.splice(idx, 1); saveEssays(); go("#/essays");
+    if (idx < 0) return go("#/essays");
+    S.essays.splice(idx, 1); removeOnline("essays", e.id); saveEssays(); go("#/essays");
     toast("Essay deleted", { label: "Undo", run: () => { S.essays.splice(idx, 0, e); saveEssays(); route(); } });
   }
   function revise() {
@@ -953,15 +1129,15 @@ $("#importInput").addEventListener("change", async (ev) => {
       const map = new Map(cur.map((x) => [x.id, x]));
       let added = 0;
       (inc || []).forEach((x) => {
-        if (!x || !x.id) return;
+        if (!x) return;
         const have = map.get(x.id);
         if (!have) added++;
         if (!have || (x.updatedAt || 0) > (have.updatedAt || 0)) map.set(x.id, x);
       });
       return [[...map.values()], added];
     };
-    const [essays, ea] = merge(S.essays, data.essays.filter((e) => typeof e.content === "string"));
-    const [chats, ca] = merge(S.chats, (data.chats || []).filter((c) => Array.isArray(c.messages)));
+    const [essays, ea] = merge(S.essays, (data.essays || []).map((e) => cleanItem("essays", e)));
+    const [chats, ca] = merge(S.chats, (data.chats || []).map((c) => cleanItem("chats", c)));
     S.essays = essays; S.chats = chats; saveEssays(); saveChats();
     toast(`Imported ${plural(ea, "essay")} and ${plural(ca, "chat")}`);
     route();
@@ -975,7 +1151,8 @@ $("#acctBtn").onclick = (ev) => menu(ev.currentTarget, [
   "-",
   { label: "Delete all chats", danger: true, run: async () => {
     if (!S.chats.length) return toast("There are no chats to delete.");
-    if (!(await confirmBox({ title: "Delete all chats?", text: `${plural(S.chats.length, "chat")} will be removed from this browser. Essays are kept.` }))) return;
+    if (!(await confirmBox({ title: "Delete all chats?", text: `${plural(S.chats.length, "chat")} will be deleted from the shared library, on every device. This can't be undone. Essays are kept.` }))) return;
+    S.chats.forEach((c) => removeOnline("chats", c.id));
     S.chats = []; saveChats(); go("#/chat"); toast("All chats deleted");
   } },
   { label: "Lock", run: () => lock() },
@@ -993,6 +1170,7 @@ window.addEventListener("beforeunload", (e) => { if (S.busy) { e.preventDefault(
 // ---------- Gate ----------
 function lock(msg) {
   stopDictation();
+  Sync.open = false; clearTimeout(Sync.timer);
   S.pw = ""; localStorage.removeItem(KEYS.pw);
   $("#shell").hidden = true; $("#gate").hidden = false;
   $("#gateErr").textContent = msg || ""; $("#pw").value = ""; $("#pw").focus();
@@ -1000,6 +1178,7 @@ function lock(msg) {
 function unlock() {
   $("#gate").hidden = true; $("#shell").hidden = false;
   route();
+  Sync.open = true; syncNow();
 }
 $("#gateForm").addEventListener("submit", async (e) => {
   e.preventDefault();
