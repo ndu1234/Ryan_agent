@@ -337,9 +337,15 @@ a:hover { text-decoration: underline; }
 .reader-bar .inner { max-width: 1240px; margin: 0 auto; padding: 10px 22px; display: flex; align-items: center; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
 .reader-bar .left, .reader-bar .right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .reader-title { font-weight: 600; font-size: 15px; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reader { max-width: 1240px; margin: 0 auto; padding: 36px 22px 100px; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 36px; align-items: start; }
+/* The page stays put: only the essay scrolls, and the sidebar is always in view. */
+.reader-view { height: calc(100vh - 52px); height: calc(100dvh - 52px); min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.reader-view .reader-bar { flex: none; position: relative; top: 0; }
+.reader { flex: 1; min-height: 0; width: 100%; max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 344px; grid-template-rows: minmax(0, 1fr); }
+.reader-scroll, .side { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.reader-scroll { padding: 28px 22px 60px; }
 .sheet { background: var(--paper); color: var(--paper-text); border-radius: 8px; box-shadow: var(--shadow-lg); padding: 84px 92px; min-height: 900px; }
-.side { position: sticky; top: 130px; display: flex; flex-direction: column; gap: 18px; }
+.side { display: flex; flex-direction: column; gap: 18px; padding: 28px 22px 40px; }
+.side > .panel { flex: none; }
 .panel { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
 .panel h4 { margin: 0 0 12px; font-size: 13px; color: var(--text-2); font-weight: 600; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
@@ -447,8 +453,10 @@ a:hover { text-decoration: underline; }
 /* ---------- Responsive ---------- */
 .only-mobile { display: none; }
 @media (max-width: 960px) {
-  .reader { grid-template-columns: 1fr; }
-  .side { position: static; }
+  .reader { grid-template-columns: minmax(0, 1fr) 272px; }
+  .reader-scroll { padding: 20px 14px 40px; }
+  .side { padding: 20px 14px 40px 4px; }
+  .side .panel { padding: 16px; }
   .sheet { padding: 48px 36px; min-height: 0; }
 }
 @media (max-width: 760px) {
@@ -465,6 +473,12 @@ a:hover { text-decoration: underline; }
   .toolbar-right { flex-wrap: wrap; width: 100%; }
   .toolbar .search-wrap { width: 100%; }
   .row { grid-template-columns: 1fr 90px; } .row .hide-sm { display: none; }
+  /* Phones are too narrow for two columns, so the details sit below the essay. */
+  .reader-view { height: auto; overflow: visible; display: block; }
+  .reader-view .reader-bar { position: sticky; top: 52px; }
+  .reader { display: block; }
+  .reader-scroll, .side { overflow: visible; }
+  .side { padding: 0 14px 40px; }
   .sheet { padding: 32px 22px; }
   .doc.t-editorial h1 { font-size: 34px; }
   .doc.t-modern h1 { font-size: 30px; }
@@ -479,6 +493,8 @@ a:hover { text-decoration: underline; }
   @page { margin: 1in; }
   body { background: #fff; }
   body * { visibility: hidden; }
+  .reader-view, .reader, .reader-scroll { display: block; height: auto; overflow: visible; padding: 0; }
+  .gnav, .reader-bar, .side { display: none; }
   .sheet, .sheet * { visibility: visible; }
   .sheet { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; padding: 0; border-radius: 0; min-height: 0; }
   .doc { color: #000; }

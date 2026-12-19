@@ -325,7 +325,7 @@ async function syncNow() {
 function refreshView(changed) {
   const [, view = "chat", id] = (location.hash || "#/chat").split("/");
   if (view === "essays") { if ($(".scrim")) return; if ($("#essaySearch")?.value || document.activeElement?.id === "essaySearch") drawResults($("#essaySearch").value); else route(); }
-  else if (view === "essay") { if (!changed.has(`essays/${id}`) || $("#editBody") || $(".scrim") || document.activeElement?.dataset?.m) return; route(); }
+  else if (view === "essay") { if (!changed.has(`essays/${id}`) || $("#editBody") || $(".scrim") || document.activeElement?.dataset?.m) return; const top = $("#readerScroll")?.scrollTop || 0; route(); if ($("#readerScroll")) $("#readerScroll").scrollTop = top; }
   else if (view === "chat") {
     if (S.chatId && !currentChat()) { S.chatId = null; history.replaceState(null, "", "#/chat"); renderThread(); }
     else if (changed.has(`chats/${S.chatId}`)) renderThread();
@@ -961,12 +961,12 @@ function renderReader(main, id) {
   const e = S.essays.find((x) => x.id === id);
   if (!e) { main.innerHTML = `<div class="view"><div class="empty"><h3>That essay isn't here.</h3><p>It may have been deleted, or it is still loading from the shared library.</p><a class="btn btn-primary" href="#/essays">Back to Essays</a></div></div>`; return; }
   let editing = false, viewing = null; // viewing = a past version being previewed
-  main.innerHTML = `<div class="view">
+  main.innerHTML = `<div class="view reader-view">
     <div class="reader-bar"><div class="inner">
       <div class="left"><a class="btn btn-ghost" href="#/essays" style="padding-left:0">‹ Essays</a><span class="reader-title" id="rTitle"></span></div>
       <div class="right" id="rActions"></div>
     </div></div>
-    <div class="reader"><div class="sheet" id="sheet"></div><aside class="side" id="side"></aside></div></div>`;
+    <div class="reader"><div class="reader-scroll" id="readerScroll"><div class="sheet" id="sheet"></div></div><aside class="side" id="side"></aside></div></div>`;
 
   function actions() {
     const box = $("#rActions");
@@ -1049,7 +1049,7 @@ function renderReader(main, id) {
     $$("[data-ver]").forEach((b) => b.onclick = () => {
       const v = e.versions.find((x) => x.id === b.dataset.ver);
       const latest = e.versions[e.versions.length - 1];
-      viewing = v.id === latest.id ? null : v; editing = false; draw(); window.scrollTo({ top: 0, behavior: "smooth" });
+      viewing = v.id === latest.id ? null : v; editing = false; draw(); window.scrollTo(0, 0); $("#readerScroll").scrollTop = 0;
     });
   }
   function draw() { $("#rTitle").textContent = e.title; actions(); sheet(); side(); }
