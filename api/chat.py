@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import anthropic  # noqa: E402
 
+from style import with_writing_style  # noqa: E402
 from tools import TOOL_DEFINITIONS, TOOL_FUNCTIONS  # noqa: E402
 
 MODEL = os.getenv("AGENT_MODEL", "claude-opus-5-5")
@@ -69,7 +70,7 @@ def ask_agent(client, messages, system=SYSTEM_PROMPT):
         response = client.beta.messages.create(
             model=MODEL,
             max_tokens=16000,
-            system=system,
+            system=with_writing_style(system),
             tools=TOOL_DEFINITIONS,
             messages=messages,
             output_config={"effort": EFFORT},

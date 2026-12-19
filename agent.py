@@ -9,6 +9,7 @@ import sys
 import anthropic
 from dotenv import load_dotenv
 
+from style import with_writing_style
 from tools import TOOL_DEFINITIONS, TOOL_FUNCTIONS
 
 # Load secrets from the .env file in this folder.
@@ -44,7 +45,7 @@ def ask_agent(client: anthropic.Anthropic, messages: list) -> str:
         response = client.beta.messages.create(
             model=MODEL,
             max_tokens=16000,
-            system=SYSTEM_PROMPT,
+            system=with_writing_style(SYSTEM_PROMPT),
             tools=TOOL_DEFINITIONS,
             messages=messages,
             output_config={"effort": EFFORT},
