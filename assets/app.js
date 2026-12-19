@@ -23,6 +23,7 @@ const ICON = {
   send: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>',
   stop: '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>',
   clip: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m15.5 9.5-5.8 5.8a3.5 3.5 0 0 1-5-5l6.4-6.4a2.3 2.3 0 0 1 3.3 3.3l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.6-5.6"/></svg>',
+  mic: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7.2" y="2.5" width="5.6" height="9.5" rx="2.8"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5"/></svg>',
   plus: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>',
   trash: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6"/></svg>',
   side: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/></svg>',
@@ -260,10 +261,78 @@ function enableDrop(onFiles) {
   return () => { show(false); document.removeEventListener("dragenter", enter); document.removeEventListener("dragleave", leave); document.removeEventListener("dragover", over); document.removeEventListener("drop", drop); };
 }
 
+// ---------- Dictation (the browser's own speech recognition) ----------
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let dictation = null;   // { rec, field, btn, placeholder, onType }
+const micButton = (target, cls = "") => Recognition
+  ? `<button type="button" class="icon-btn mic-btn ${cls}" data-mic="${target}" aria-label="Dictate" aria-pressed="false" title="Dictate">${ICON.mic}</button>` : "";
+function stopDictation() {
+  const d = dictation; if (!d) return;
+  dictation = null;     // late results are ignored from here on
+  d.field.removeEventListener("input", d.onType);
+  d.field.placeholder = d.placeholder;
+  d.btn.classList.remove("listening");
+  d.btn.setAttribute("aria-pressed", "false");
+  d.btn.setAttribute("aria-label", "Dictate"); d.btn.title = "Dictate";
+  try { d.rec.abort(); } catch {}
+}
+function startDictation(field, btn) {
+  stopDictation();
+  const isSearch = field.type === "search";
+  const rec = new Recognition();
+  rec.lang = navigator.language || "en-US";
+  rec.interimResults = true;
+  // Android repeats earlier words in continuous mode, so it listens one phrase at a time.
+  rec.continuous = !isSearch && !/Android/i.test(navigator.userAgent);
+  // Messages: insert at the cursor. Searches: replace what was there.
+  const at = field.selectionStart ?? field.value.length, to = field.selectionEnd ?? at;
+  const before = isSearch ? "" : field.value.slice(0, at), after = isSearch ? "" : field.value.slice(to);
+  const d = { rec, field, btn, placeholder: field.placeholder, onType: (e) => { if (e.isTrusted) stopDictation(); } };
+  rec.onresult = (e) => {
+    if (dictation !== d) return;
+    let text = [...e.results].map((r) => r[0].transcript.trim()).filter(Boolean).join(" ");
+    if (isSearch) text = text.replace(/[.,!?]+$/, "");
+    if (!text) return;
+    const head = before + (before && !/\s$/.test(before) ? " " : "") + text;
+    field.value = head + (after && !/^\s/.test(after) ? " " : "") + after;
+    field.setSelectionRange(head.length, head.length);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    if (!after) field.scrollTop = field.scrollHeight;
+  };
+  rec.onerror = (e) => {
+    if (dictation !== d) return;
+    const msg = {
+      "not-allowed": "Microphone access is blocked. Allow it in your browser settings.",
+      "service-not-allowed": "Dictation is turned off in this browser or device.",
+      "audio-capture": "No microphone found.",
+      "no-speech": "Didn't catch that. Try again.",
+      network: "Dictation needs an internet connection.",
+      "language-not-supported": "Dictation doesn't support your browser's language.",
+    }[e.error];
+    stopDictation();
+    if (msg) toast(msg);
+  };
+  rec.onend = () => { if (dictation === d) stopDictation(); };
+  try { rec.start(); } catch { toast("Couldn't start dictation. Try again."); return; }
+  dictation = d;
+  field.addEventListener("input", d.onType);
+  field.placeholder = "Listening...";
+  btn.classList.add("listening");
+  btn.setAttribute("aria-pressed", "true");
+  btn.setAttribute("aria-label", "Stop dictation"); btn.title = "Stop dictation";
+}
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mic]"); if (!btn) return;
+  if (dictation?.btn === btn) return stopDictation();
+  const field = $(btn.dataset.mic);
+  if (field) startDictation(field, btn);
+});
+
 // ---------- Router ----------
 let cleanup = null;
 function route() {
   closeMenus();
+  stopDictation();
   cleanup?.(); cleanup = null;
   const [, view = "chat", id] = (location.hash || "#/chat").split("/");
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === (view === "essay" ? "essays" : view)));
@@ -296,7 +365,7 @@ function renderChat(main, id) {
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <button class="btn btn-primary" id="newChat">${ICON.plus} New chat</button>
-        <input class="search" id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats">
+        <div class="search-wrap"><input class="search" id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats">${micButton("#chatSearch")}</div>
       </div>
       <div class="chat-list" id="chatList"></div>
       <div class="sidebar-foot">Chats are saved in this browser. Use the menu to export a backup.</div>
@@ -312,6 +381,7 @@ function renderChat(main, id) {
             <input type="file" id="fileInput" multiple hidden accept="${EXTS.map((e) => "." + e).join(",")}">
             <label class="sr-only" for="input">Message</label>
             <textarea id="input" rows="1" placeholder="Message Ryan's Agent"></textarea>
+            ${micButton("#input")}
             <button class="send-btn" id="sendBtn" type="submit" aria-label="Send" disabled>${ICON.send}</button>
           </div>
         </form>
@@ -344,6 +414,7 @@ function renderChat(main, id) {
   $("#composer").onsubmit = (e) => {
     e.preventDefault();
     if (S.busy) { S.busy.abort(); return; }
+    stopDictation();
     const text = input.value; input.value = ""; sync();
     sendMessage(text);
   };
@@ -561,7 +632,7 @@ function renderLibrary(main) {
       ${S.essays.length ? `<div class="toolbar">
         <div class="chips" id="filters">${types.map((t) => `<button class="chip ${t === S.prefs.filter ? "active" : ""}" data-f="${esc(t)}">${esc(t)}</button>`).join("")}</div>
         <div class="toolbar-right">
-          <input class="search" id="essaySearch" type="search" placeholder="Search essays" aria-label="Search essays">
+          <div class="search-wrap"><input class="search" id="essaySearch" type="search" placeholder="Search essays" aria-label="Search essays">${micButton("#essaySearch")}</div>
           <select class="select" id="sort" aria-label="Sort">
             ${[["new", "Newest"], ["old", "Oldest"], ["edited", "Recently edited"], ["az", "Title A to Z"], ["long", "Longest"]].map(([v, l]) => `<option value="${v}" ${S.prefs.sort === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
@@ -912,12 +983,14 @@ $("#acctBtn").onclick = (ev) => menu(ev.currentTarget, [
 document.addEventListener("keydown", (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); S.pendingFiles = []; go("#/chat"); }
+  if (e.key === "Escape" && dictation) stopDictation();
   if (!typing && e.key === "/") { const s = $("#essaySearch") || $("#chatSearch"); if (s) { e.preventDefault(); s.focus(); } }
 });
 window.addEventListener("beforeunload", (e) => { if (S.busy) { e.preventDefault(); e.returnValue = ""; } });
 
 // ---------- Gate ----------
 function lock(msg) {
+  stopDictation();
   S.pw = ""; localStorage.removeItem(KEYS.pw);
   $("#shell").hidden = true; $("#gate").hidden = false;
   $("#gateErr").textContent = msg || ""; $("#pw").value = ""; $("#pw").focus();
